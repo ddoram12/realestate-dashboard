@@ -83,12 +83,79 @@ def fetch_unsold(start_ym: str, end_ym: str) -> list[dict]:
     return list(by_key.values())
 
 
+_PROV_CLS_TO_SIDO: dict[int, str] = {
+    500009: "경기",
+    500017: "강원",
+    500018: "충북",
+    500019: "충남",
+    500020: "전북",
+    500021: "전남",
+    500022: "경북",
+    500023: "경남",
+    500024: "제주",
+}
+_PROV_NAMES = set(_PROV_CLS_TO_SIDO.values())
+
+
+def _resolve_province_sido(row: dict) -> str | None:
+    """R-One 광역 도(Province) 행이면 약칭(경기, 전남 등) 반환."""
+    cls_id = row.get("CLS_ID")
+    try:
+        if cls_id is not None and int(cls_id) in _PROV_CLS_TO_SIDO:
+            return _PROV_CLS_TO_SIDO[int(cls_id)]
+    except (TypeError, ValueError):
+        pass
+    cls_nm = (row.get("CLS_NM") or "").strip()
+    if cls_nm in _PROV_NAMES:
+        return cls_nm
+    return None
+
+
+def _collect_price_rows(
+    tbl_id: str,
+    start_ym: str,
+    end_ym: str,
+    field_name: str,
+    by_key: dict[tuple[str, str], dict],
+    prov_by_key: dict[tuple[str, str], dict],
+    all_yms: set[str],
+) -> None:
+    """R-One 월별 가격지수(매매/전세)를 시군구 및 광역 도 단위로 수집."""
+    rows = _fetch_stats_range(tbl_id, start_ym, end_ym, cycle="MM")
+    for r in rows:
+        ym = (r.get("WRTTIME_IDTFR_ID") or "").strip()
+        if not ym:
+            continue
+        val = _to_float(r.get("DTA_VAL"))
+        if val is None:
+            continue
+
+        sido_short = _resolve_province_sido(r)
+        if sido_short:
+            all_yms.add(ym)
+            p_entry = prov_by_key.setdefault(
+                (sido_short, ym), {"sale_index": None, "jeonse_index": None}
+            )
+            p_entry[field_name] = val
+
+        code = _resolve_city(r)
+        if not code:
+            continue
+        all_yms.add(ym)
+        entry = by_key.setdefault(
+            (code, ym),
+            {"city_code": code, "ym": ym, "sale_index": None, "jeonse_index": None},
+        )
+        entry[field_name] = val
+
+
 # ─── 가격 지수 ────────────────────────────────────────────────
 def fetch_price_index(start_ym: str, end_ym: str) -> list[dict]:
     """매매·전세 가격지수를 시군구 단위로 수집.
 
-    - 매매: 분기별(QY) A_2024_00180, ym = YYYYQQ 형식 (202501=1Q, 202504=4Q)
+    - 매매: 월별(MM) A_2024_00045
     - 전세: 월별(MM) A_2024_00050
+    - 군(County) 지역 등 R-One 자체 표본이 없는 지역은 상위 도(Province) 지수를 준용.
 
     반환 행 스키마: ``city_code, ym, sale_index, jeonse_index``
     """
@@ -96,43 +163,42 @@ def fetch_price_index(start_ym: str, end_ym: str) -> list[dict]:
         log.warning("REB_API_KEY 없음 — 가격지수 수집 건너뜀")
         return []
 
-    by_key: dict[tuple[str, str], dict] = {}
+    from config.cities import CITIES
 
-    # ── 매매: 월 단위 ─────────────────────────────────────────
-    sale_rows = _fetch_stats_range(
-        REB_STATS["sale_price_index"], start_ym, end_ym, cycle="MM"
+    by_key: dict[tuple[str, str], dict] = {}
+    prov_by_key: dict[tuple[str, str], dict] = {}
+    all_yms: set[str] = set()
+
+    _collect_price_rows(
+        REB_STATS["sale_price_index"], start_ym, end_ym,
+        "sale_index", by_key, prov_by_key, all_yms,
     )
-    for r in sale_rows:
-        code = _resolve_city(r)
-        if not code:
-            continue
-        ym = (r.get("WRTTIME_IDTFR_ID") or "").strip()
-        if not ym:
-            continue
-        val = _to_float(r.get("DTA_VAL"))
-        entry = by_key.setdefault(
-            (code, ym),
-            {"city_code": code, "ym": ym, "sale_index": None, "jeonse_index": None},
-        )
-        entry["sale_index"] = val
 
     # ── 전세: 월 단위 ─────────────────────────────────────────��──────────────────────
-    jeonse_rows = _fetch_stats_range(
-        REB_STATS["jeonse_price_index"], start_ym, end_ym, cycle="MM"
+    _collect_price_rows(
+        REB_STATS["jeonse_price_index"], start_ym, end_ym,
+        "jeonse_index", by_key, prov_by_key, all_yms,
     )
-    for r in jeonse_rows:
-        code = _resolve_city(r)
-        if not code:
-            continue
-        ym = (r.get("WRTTIME_IDTFR_ID") or "").strip()
-        if not ym:
-            continue
-        val = _to_float(r.get("DTA_VAL"))
-        entry = by_key.setdefault(
-            (code, ym),
-            {"city_code": code, "ym": ym, "sale_index": None, "jeonse_index": None},
-        )
-        entry["jeonse_index"] = val
+
+    # 군 지역 등 자체 지수 미제공 시·군 → 상위 도(Province) 지수 준용
+    for city in CITIES:
+        for ym in sorted(all_yms):
+            prov = prov_by_key.get((city.sido_short, ym))
+            if not prov:
+                continue
+            entry = by_key.get((city.code, ym))
+            if entry is None:
+                by_key[(city.code, ym)] = {
+                    "city_code": city.code,
+                    "ym": ym,
+                    "sale_index": prov["sale_index"],
+                    "jeonse_index": prov["jeonse_index"],
+                }
+            else:
+                if entry["sale_index"] is None and prov["sale_index"] is not None:
+                    entry["sale_index"] = prov["sale_index"]
+                if entry["jeonse_index"] is None and prov["jeonse_index"] is not None:
+                    entry["jeonse_index"] = prov["jeonse_index"]
 
     return list(by_key.values())
 

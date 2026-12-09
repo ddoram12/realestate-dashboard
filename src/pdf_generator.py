@@ -552,7 +552,11 @@ def generate_city_pdf(
     price_chart_buf = _render_price_chart(price_data)
     if price_chart_buf:
         story.append(RLImage(price_chart_buf, width=180 * mm, height=55 * mm))
-        story.append(Paragraph("※ 가격지수 통계 출처: 한국부동산원 전국주택가격동향조사 R-One (통계표: A_2024_00045 매매, A_2024_00050 전세)", source_style))
+        is_prov_county = city_obj.name.endswith("군") and not any(
+            m in city_obj.sido for m in ["부산", "대구", "인천", "울산"]
+        )
+        county_note = f" [{city_obj.sido} 광역지수 준용]" if is_prov_county else ""
+        story.append(Paragraph(f"※ 가격지수 통계 출처: 한국부동산원 전국주택가격동향조사 R-One (통계표: A_2024_00045 매매, A_2024_00050 전세){county_note}", source_style))
         story.append(Spacer(1, 1.5 * mm))
 
     # 최근 청약 단지 (최대 3건)
