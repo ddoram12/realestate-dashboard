@@ -210,6 +210,7 @@ col_map, col_legend = st.columns([3, 1])
 
 with col_map:
     st.subheader("📍 전국 부동산 시장 현황 지도")
+    st.caption("💡 지도 위 도시(원)를 클릭하면 해당 도시의 상세 분석 화면으로 바로 이동합니다.")
 
     df_map = df_filtered[
         df_filtered["lat"].notna() & df_filtered["lng"].notna()
@@ -222,6 +223,7 @@ with col_map:
         df_map["city_label"]
         + "<br>신호: " + df_map["total_score"].astype(str) + "/4"
         + "<br>인구: " + df_map["population"].apply(lambda x: f"{x:,}" if x else "—")
+        + "<br><i>클릭하여 상세보기 →</i>"
     )
 
     color_map = {"🔥 활황 예상": "#E74C3C", "관찰 중": "#3498DB"}
@@ -236,7 +238,7 @@ with col_map:
         color_discrete_map=color_map,
         hover_name="city_label",
         hover_data={"lat": False, "lng": False, "is_hotspot_label": False},
-        custom_data=["hover"],
+        custom_data=["hover", "city_code"],
         zoom=6.2,
         center={"lat": 36.5, "lon": 127.8},
         height=540,
@@ -246,10 +248,39 @@ with col_map:
     )
     fig_map.update_layout(
         map_style="carto-positron",
+        clickmode="event+select",
         margin={"r": 0, "t": 0, "l": 0, "b": 0},
         legend_title_text="시장 상태",
     )
-    st.plotly_chart(fig_map, use_container_width=True)
+    map_event = st.plotly_chart(
+        fig_map,
+        use_container_width=True,
+        key="main_city_map",
+        on_select="rerun",
+        selection_mode="points",
+    )
+
+    sel_points = []
+    if map_event and isinstance(map_event, dict):
+        sel_points = (map_event.get("selection") or {}).get("points") or []
+    elif map_event is not None and hasattr(map_event, "selection"):
+        sel_points = getattr(map_event.selection, "points", None) or []
+
+    if sel_points:
+        pt = sel_points[0]
+        selected_code = None
+        cdata = pt.get("customdata") if isinstance(pt, dict) else getattr(pt, "customdata", None)
+        if isinstance(cdata, (list, tuple)) and len(cdata) >= 2:
+            selected_code = cdata[1]
+        if not selected_code:
+            pt_lat = pt.get("lat") if isinstance(pt, dict) else getattr(pt, "lat", None)
+            pt_lon = pt.get("lon") if isinstance(pt, dict) else getattr(pt, "lon", None)
+            if pt_lat is not None and pt_lon is not None and not df_map.empty:
+                dists = (df_map["lat"] - float(pt_lat)).abs() + (df_map["lng"] - float(pt_lon)).abs()
+                selected_code = df_map.loc[dists.idxmin(), "city_code"]
+        if selected_code:
+            st.session_state["nav_city"] = str(selected_code)
+            st.switch_page("pages/1_도시별_상세.py")
 
 with col_legend:
     st.subheader("신호 범례")
